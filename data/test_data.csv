@@ -1,1 +1,4 @@
-email,password,expected
+email,password,expected_substring
+sqa.oel.user01@example.com,WrongPass999,Your email or password is incorrect!
+notregistered999@example.com,AnyPass123,Your email or password is incorrect!
+wrong.format.email,Pass123,
