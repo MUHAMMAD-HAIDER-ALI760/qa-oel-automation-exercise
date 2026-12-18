@@ -1,45 +1,57 @@
-name: SQA OEL CI Pipeline
+name: QA OEL - Selenium & API Tests
 
 on:
   push:
     branches: [ "**" ]
+  pull_request:
   workflow_dispatch:
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+
     steps:
-      - name: Checkout repository
+      - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
+          cache: "pip"
 
-      - name: Install Google Chrome (matching driver via Selenium Manager)
+      - name: Set up Chrome + ChromeDriver
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@v1
+        with:
+          chrome-version: stable
+          install-chromedriver: true
+
+      - name: Show browser versions
         run: |
-          wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-          sudo apt-get update -qq
-          sudo apt-get install -y -f ./google-chrome-stable_current_amd64.deb
-          rm -f google-chrome-stable_current_amd64.deb
-          google-chrome --version
+          ${{ steps.setup-chrome.outputs.chrome-path }} --version
+          ${{ steps.setup-chrome.outputs.chromedriver-path }} --version
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run Selenium and API tests (headless)
+      - name: Run all tests (headless)
+        env:
+          CHROME_BIN: ${{ steps.setup-chrome.outputs.chrome-path }}
+          CHROMEDRIVER_BIN: ${{ steps.setup-chrome.outputs.chromedriver-path }}
         run: |
           mkdir -p reports
-          curl -s -o /dev/null -w "API status: %{http_code}\n" https://automationexercise.com/api/productsList
-          curl -sL https://automationexercise.com/products | grep -o "<title>.*</title>" || true
-          pytest -v --html=reports/report.html --self-contained-html
+          pytest -v --reruns 2 --reruns-delay 3 \
+            --html=reports/report.html --self-contained-html \
+            --junitxml=reports/junit.xml
 
       - name: Upload test report artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pytest-html-report
-          path: reports/report.html
+          name: test-report
+          path: reports/
+          retention-days: 30
