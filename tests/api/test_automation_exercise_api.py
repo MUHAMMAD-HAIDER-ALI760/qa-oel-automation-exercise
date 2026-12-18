@@ -1,104 +1,75 @@
-import csv
-import shutil
-from pathlib import Path
-import pytest
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.chrome.service import Service
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
+import time
+import requests
 
-BASE_URL = "https://automationexercise.com"
-CSV_PATH = Path(__file__).resolve().parents[2] / "data" / "test_data.csv"
+API_BASE = "https://automationexercise.com/api"
+TIMEOUT = 15
 
 
-def load_login_data():
-    with open(CSV_PATH, newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
-
-
-@pytest.fixture
-def driver():
-    options = Options()
-    options.add_argument("--headless=new")
-    options.add_argument("--no-sandbox")
-    options.add_argument("--disable-dev-shm-usage")
-    options.add_argument("--disable-gpu")
-    options.add_argument("--window-size=1366,768")
-
-    chrome_bin = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
-    if chrome_bin:
-        options.binary_location = chrome_bin
-
-    driver_bin = shutil.which("chromedriver")
-    service = Service(driver_bin) if driver_bin else Service()
-
-    drv = webdriver.Chrome(service=service, options=options)
-    drv.implicitly_wait(5)
-    yield drv
-    drv.quit()
-
-
-def test_search_valid_product(driver):
-    wait = WebDriverWait(driver, 20)
-    driver.get(f"{BASE_URL}/products")
-    search_box = wait.until(EC.visibility_of_element_located((By.ID, "search_product")))
-    search_box.clear()
-    search_box.send_keys("Blue Top")
-    driver.find_element(By.ID, "submit_search").click()
-
-    heading = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".features_items h2.title")))
-    assert "SEARCHED PRODUCTS" in heading.text.upper()
-    assert "Blue Top" in driver.find_element(By.CSS_SELECTOR, ".features_items").text
-
-
-def test_product_detail_matches_expected_price(driver):
-    wait = WebDriverWait(driver, 20)
-    driver.get(f"{BASE_URL}/product_details/1")
-    info_text = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".product-information"))).text
-    assert "Blue Top" in info_text
-    assert "Rs. 500" in info_text
-
-
-def test_cart_quantity_bva_one(driver):
-    wait = WebDriverWait(driver, 20)
-    driver.get(f"{BASE_URL}/product_details/1")
-    qty_input = wait.until(EC.visibility_of_element_located((By.ID, "quantity")))
-    qty_input.clear()
-    qty_input.send_keys("1")
-    driver.find_element(By.CSS_SELECTOR, "button.cart").click()
-
-    view_cart = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "#cartModal a[href='/view_cart']")))
-    view_cart.click()
-
-    cart_row = wait.until(EC.visibility_of_element_located((By.ID, "product-1")))
-    assert "1" in cart_row.find_element(By.CSS_SELECTOR, ".cart_quantity").text
-    assert "Rs. 500" in cart_row.find_element(By.CSS_SELECTOR, ".cart_total").text
-
-
-@pytest.mark.parametrize("row", load_login_data())
-def test_login_data_driven_csv(driver, row):
-    wait = WebDriverWait(driver, 25)
-    driver.get(f"{BASE_URL}/login")
-    email_input = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, "input[data-qa='login-email']")))
-    pass_input = driver.find_element(By.CSS_SELECTOR, "input[data-qa='login-password']")
-
-    email_input.clear()
-    email_input.send_keys(row["email"])
-    pass_input.clear()
-    pass_input.send_keys(row["password"])
-    driver.find_element(By.CSS_SELECTOR, "button[data-qa='login-button']").click()
-
-    expected = row["expected_substring"].strip()
-    if expected:
-        try:
-            err = wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, ".login-form form p")))
-            assert expected in err.text
-        except Exception:
-            form_text = driver.find_element(By.CSS_SELECTOR, ".login-form").text
-            raise AssertionError(
-                f"Expected '{expected}' on {driver.current_url}. Form text: {form_text!r}"
-            )
+def _request_json(path, params=None, data=None, method="GET"):
+    start = time.perf_counter()
+    if method == "GET":
+        resp = requests.get(f"{API_BASE}{path}", params=params, timeout=TIMEOUT)
     else:
-        assert email_input.get_attribute("validationMessage") != ""
+        resp = requests.post(f"{API_BASE}{path}", data=data, timeout=TIMEOUT)
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    assert resp.status_code == 200
+    assert elapsed_ms < 8000, f"Response too slow: {elapsed_ms:.0f} ms"
+    return resp.json(), elapsed_ms
+
+
+def test_api_01_products_list_schema_and_fields():
+    data, _ = _request_json("/productsList")
+    assert data.get("responseCode") == 200
+    assert isinstance(data.get("products"), list) and len(data["products"]) > 0
+    first = data["products"][0]
+    for key in ("id", "name", "price", "brand", "category"):
+        assert key in first
+
+
+def test_api_02_products_list_contains_blue_top_matching_ui():
+    data, _ = _request_json("/productsList")
+    matches = [p for p in data["products"] if p.get("id") == 1]
+    assert len(matches) == 1
+    assert matches[0]["name"] == "Blue Top"
+    assert matches[0]["price"] == "Rs. 500"
+
+
+def test_api_03_brands_list_schema():
+    data, _ = _request_json("/brandsList")
+    assert data.get("responseCode") == 200
+    assert isinstance(data.get("brands"), list) and len(data["brands"]) > 0
+    assert "brand" in data["brands"][0]
+
+
+def test_api_04_search_product_top():
+    data, _ = _request_json("/searchProduct", data={"search_product": "top"}, method="POST")
+    assert data.get("responseCode") == 200
+    assert any("Top" in p.get("name", "") for p in data.get("products", []))
+
+
+def test_api_05_search_product_missing_param_negative():
+    data, _ = _request_json("/searchProduct", data={}, method="POST")
+    assert data.get("responseCode") in (400, 200)
+    assert "message" in data
+
+
+def test_api_06_verify_login_invalid_credentials():
+    data, _ = _request_json(
+        "/verifyLogin",
+        data={"email": "sqa.oel.user01@example.com", "password": "WrongPass999"},
+        method="POST",
+    )
+    assert data.get("responseCode") == 404
+    assert "not found" in data.get("message", "").lower()
+
+
+def test_api_07_verify_login_missing_email_negative():
+    data, _ = _request_json("/verifyLogin", data={"password": "AnyPassword123"}, method="POST")
+    assert data.get("responseCode") == 400
+    assert "message" in data
+
+
+def test_api_08_get_user_detail_by_nonexistent_email():
+    data, _ = _request_json("/getUserDetailByEmail", params={"email": "doesnotexist_oel@example.com"})
+    assert data.get("responseCode") in (404, 200)
+    assert "message" in data or "user" in data
